@@ -11,19 +11,16 @@ export class PlayerController {
   private meshes: { [key: string]: any } = {};
   private proximityThreshold = 3.2; // distance to detect adjacent cubes (1.5 + 1.5 + margin)
   private stepSize = 1.5; // single-step equals cube size
-  private autoMoveAccumulator = 0; // accumulator for smooth auto-movement
-  private autoMoveStepThreshold = 0.36; // threshold to trigger next auto-step (higher = slower)
   private animationGroups?: AnimationGroup[];
   private isWalking = false;
   private idleAnimation?: AnimationGroup;
   private walkAnimation?: AnimationGroup;
-  private walkEndObserver: any = null;
-  private walkLocked = false;
   private idleTimer: any = null;
   private movementKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
-  private keyboardAccumulator = 0; // accumulator for continuous keyboard movement
-  private keyboardStepDelay = 0.35; // delay between steps when holding arrow key
-  private keyPressedTime: { [key: string]: number } = {}; // track time each key is held
+  private moveSpeed = 10; // units per second for continuous movement
+  private currentMoveDirection: Vector3 | null = null; // current movement direction
+  private lastCollisionCheckPos: Vector3 | null = null; // for collision detection
+  private collisionCheckInterval = 0.1; // check collisions every 0.1 units
 
   constructor(private interactionService: InteractionService) {
     // Listen to deselection events to clear selection when panel is closed
@@ -130,58 +127,51 @@ export class PlayerController {
     // prevent key-repeat from causing multiple initial presses
     if (this.keysPressed[event.key]) return;
     
-    // Mark key as pressed and record the time
+    // Mark key as pressed
     this.keysPressed[event.key] = true;
-    this.keyPressedTime[event.key] = Date.now();
     
     if (!this.playerCube) return;
 
-    // Handle movement keys - make initial discrete step
+    // Handle movement keys - set direction for continuous movement
     if (this.movementKeys.includes(event.key)) {
-      this.executeMovementStep(event.key);
+      const direction = this.getDirection(event.key);
+      if (direction) {
+        this.currentMoveDirection = direction;
+        this.rotatePlayerTowardDirection(direction);
+        if (!this.isWalking) {
+          this.playWalk();
+        }
+      }
     }
   };
 
-  private executeMovementStep(key: string): void {
-    if (!this.playerCube) return;
-
-    // Get direction from key
-    const direction = this.getDirection(key);
-    if (!direction) return;
-
-    // Clear auto-movement when user manually moves
-    this.targetPosition = undefined;
-
-    const moveAmount = this.stepSize;
-    const stepVec = new Vector3(
-      direction.x * moveAmount,
-      0,
-      direction.z * moveAmount
-    );
-
-    // Rotate player toward direction
-    this.rotatePlayerTowardDirection(direction);
-
-    // Check collision before moving
-    const newPos = this.playerCube.position.add(stepVec);
-    if (this.canMoveTo(newPos)) {
-      this.playerCube.position.addInPlace(stepVec);
-    }
-
-    // Play walk animation for this step
-    this.playWalk();
-  }
-
   onKeyUp = (event: KeyboardEvent) => {
     this.keysPressed[event.key] = false;
-    delete this.keyPressedTime[event.key];
-    // Reset accumulator when key is released
-    this.keyboardAccumulator = 0;
+    
+    // If any movement key is released, check if we need to stop
+    if (this.movementKeys.includes(event.key)) {
+      // Find if there's another movement key still pressed
+      const anyOtherKey = this.movementKeys.some((k) => k !== event.key && this.keysPressed[k]);
+      if (!anyOtherKey) {
+        // No more movement keys, clear direction
+        this.currentMoveDirection = null;
+      } else {
+        // Another key is pressed, switch to that direction
+        const nextKey = this.movementKeys.find((k) => k !== event.key && this.keysPressed[k]);
+        if (nextKey) {
+          const direction = this.getDirection(nextKey);
+          if (direction) {
+            this.currentMoveDirection = direction;
+          }
+        }
+      }
+    }
+    
     // if no movement keys are pressed and no auto-target, go to idle
     const anyMove = this.movementKeys.some((k) => !!this.keysPressed[k]);
     if (!anyMove && !this.targetPosition) {
       // do not schedule idle if a walk animation is currently running
-      if (this.isWalking || this.walkLocked) return;
+      if (this.isWalking) return;
       // small delay to avoid flicker when keys are quickly re-pressed
       if (this.idleTimer) clearTimeout(this.idleTimer);
       this.idleTimer = setTimeout(() => {
@@ -248,11 +238,6 @@ export class PlayerController {
 
   private stopAllAnimations(): void {
     if (!this.animationGroups) return;
-    // remove walk end observer if present
-    if (this.walkEndObserver && this.walkAnimation && (this.walkAnimation as any).onAnimationGroupEndObservable) {
-      try { (this.walkAnimation as any).onAnimationGroupEndObservable.remove(this.walkEndObserver); } catch (e) { /* ignore */ }
-      this.walkEndObserver = null;
-    }
     for (const g of this.animationGroups) {
       try { g.stop(); } catch (e) { /* ignore */ }
     }
@@ -274,46 +259,12 @@ export class PlayerController {
     if (this.isWalking) return; // Already walking, don't interrupt
     
     this.isWalking = true;
-    this.walkLocked = true;
     this.stopAllAnimations();
     
     const toPlay = this.walkAnimation || this.animationGroups[1] || this.animationGroups[0];
     try {
-      // play non-looped to play one complete cycle
-      try { toPlay.start(false); } catch (e) { try { toPlay.start(true); } catch (e2) { /*ignore*/ } }
-      
-      // attach end observer to switch back to idle when walk animation finishes
-      if ((toPlay as any).onAnimationGroupEndObservable) {
-        // remove previous observer if any
-        if (this.walkEndObserver && this.walkAnimation) {
-          try { (this.walkAnimation as any).onAnimationGroupEndObservable.remove(this.walkEndObserver); } catch (e) { }
-          this.walkEndObserver = null;
-        }
-        this.walkAnimation = toPlay;
-        this.walkEndObserver = (toPlay as any).onAnimationGroupEndObservable.add(() => {
-          try { (toPlay as any).stop(); } catch (e) { }
-          // Clear flags immediately when animation ends
-          this.walkLocked = false;
-          this.isWalking = false;
-          // Check if any movement keys are still pressed
-          const anyMove = this.movementKeys.some((k) => !!this.keysPressed[k]);
-          if (!anyMove && !this.targetPosition) {
-            // No movement keys pressed, go to idle
-            this.playIdle();
-          }
-        });
-      } else {
-        // if no end observable, fallback to clearing flags after duration
-        setTimeout(() => { 
-          this.walkLocked = false; 
-          this.isWalking = false; 
-          // Check if any movement keys are still pressed
-          const anyMove = this.movementKeys.some((k) => !!this.keysPressed[k]);
-          if (!anyMove && !this.targetPosition) {
-            this.playIdle();
-          }
-        }, 600);
-      }
+      // Play as loop for continuous movement
+      toPlay.start(true);
     } catch (e) { /* ignore */ }
   }
   update(): void {
@@ -323,8 +274,6 @@ export class PlayerController {
     this.handleContinuousKeyboardMovement();
     
     // Auto-move to targets and camera follow
-    const moveSpeed = 0.04; // slower auto-move accumulator increment
-
     if (this.targetPosition) {
       const distanceToTarget = Vector3.Distance(this.playerCube.position, this.targetPosition);
       // Stop when very close to target (reached proximity for collision)
@@ -364,30 +313,42 @@ export class PlayerController {
         // arrived: switch back to idle
         this.playIdle();
       } else if (distanceToTarget > this.proximityThreshold) {
-        // accumulate movement distance and make discrete steps
-        this.autoMoveAccumulator += moveSpeed;
-        if (this.autoMoveAccumulator >= this.autoMoveStepThreshold) {
-          // move on one axis at a time (no diagonals) - choose axis with larger distance
-          const deltaX = this.targetPosition.x - this.playerCube.position.x;
-          const deltaZ = this.targetPosition.z - this.playerCube.position.z;
+        // Continuous smooth movement toward target
+        const deltaX = this.targetPosition.x - this.playerCube.position.x;
+        const deltaZ = this.targetPosition.z - this.playerCube.position.z;
 
-          let stepVec: Vector3;
-          if (Math.abs(deltaX) > Math.abs(deltaZ)) {
-            // move on X axis, clamp last step to remaining distance
-            const moveAmount = Math.abs(deltaX) < this.stepSize ? deltaX : Math.sign(deltaX) * this.stepSize;
-            stepVec = new Vector3(moveAmount, 0, 0);
-          } else {
-            // move on Z axis, clamp last step to remaining distance
-            const moveAmount = Math.abs(deltaZ) < this.stepSize ? deltaZ : Math.sign(deltaZ) * this.stepSize;
-            stepVec = new Vector3(0, 0, moveAmount);
-          }
+        // Determine primary direction (larger delta wins)
+        let moveDirection: Vector3;
+        if (Math.abs(deltaX) > Math.abs(deltaZ)) {
+          // Move along X axis
+          moveDirection = new Vector3(Math.sign(deltaX), 0, 0);
+        } else {
+          // Move along Z axis
+          moveDirection = new Vector3(0, 0, Math.sign(deltaZ));
+        }
 
-          this.rotatePlayerTowardDirection(stepVec);
-          const newPos = this.playerCube.position.add(stepVec);
-          if (this.canMoveTo(newPos)) {
-            this.playerCube.position = newPos;
-          }
-          this.autoMoveAccumulator = 0;
+        // Calculate smooth movement for this frame
+        const deltaTime = 0.016; // ~60fps
+        const moveAmount = this.moveSpeed * deltaTime;
+        const moveVec = moveDirection.scale(moveAmount);
+
+        const newPos = this.playerCube.position.add(moveVec);
+        
+        // Check if new position overshoots the target
+        const newDistance = Vector3.Distance(newPos, this.targetPosition);
+        if (newDistance > distanceToTarget) {
+          // Would overshoot, snap to grid instead
+          const snappedPos = new Vector3(
+            this.snapToGrid(this.playerCube.position.x),
+            this.playerCube.position.y,
+            this.snapToGrid(this.playerCube.position.z)
+          );
+          this.playerCube.position = snappedPos;
+          this.targetPosition = undefined;
+          this.playIdle();
+        } else if (this.canMoveTo(newPos)) {
+          this.playerCube.position.addInPlace(moveVec);
+          this.rotatePlayerTowardDirection(moveDirection);
         }
       }
     }
@@ -428,63 +389,40 @@ export class PlayerController {
   }
 
   private handleContinuousKeyboardMovement(): void {
-    if (!this.playerCube) return;
-
-    // Check if any movement key is pressed
-    const activeKeys = this.movementKeys.filter((key) => !!this.keysPressed[key]);
-    if (activeKeys.length === 0) {
-      // No movement keys pressed
-      this.keyboardAccumulator = 0;
-      return;
-    }
+    if (!this.playerCube || !this.currentMoveDirection) return;
 
     // Clear auto-movement when user manually moves
     this.targetPosition = undefined;
 
-    // Check if key has been pressed long enough for continuous movement
-    const currentKey = activeKeys[0];
-    const timePressedMs = Date.now() - (this.keyPressedTime[currentKey] || Date.now());
-    
-    // Only do continuous movement if key has been held for more than the initial delay
-    if (timePressedMs < this.keyboardStepDelay * 1000) {
-      // Still in initial press phase - wait for continuous movement trigger
-      return;
+    // Calculate movement vector for this frame (~60fps = 0.016s per frame)
+    const deltaTime = 0.016;
+    const moveAmount = this.moveSpeed * deltaTime; // smooth continuous movement
+    const moveVec = this.currentMoveDirection.scale(moveAmount);
+
+    // Check collision periodically (not every frame for performance)
+    const nextCheckPos = this.playerCube.position.add(moveVec);
+    if (!this.lastCollisionCheckPos) {
+      this.lastCollisionCheckPos = this.playerCube.position;
     }
 
-    // Accumulate time for continuous movement
-    this.keyboardAccumulator += 0.016; // ~60fps: 16ms per frame
-
-    // When accumulator reaches threshold, execute a step
-    if (this.keyboardAccumulator >= this.keyboardStepDelay) {
-      // Process the first/priority active key
-      const key = activeKeys[0];
-      const direction = this.getDirection(key);
-      
-      if (direction) {
-        const moveAmount = this.stepSize;
-        const stepVec = new Vector3(
-          direction.x * moveAmount,
-          0,
-          direction.z * moveAmount
-        );
-
-        // Rotate player toward direction
-        this.rotatePlayerTowardDirection(direction);
-
-        // Play walk animation if not already walking
-        if (!this.isWalking && !this.walkLocked) {
-          this.playWalk();
-        }
-
-        // Check collision before moving
-        const newPos = this.playerCube.position.add(stepVec);
-        if (this.canMoveTo(newPos)) {
-          this.playerCube.position.addInPlace(stepVec);
-        }
-
-        // Reset accumulator after step
-        this.keyboardAccumulator = 0;
+    const distanceSinceLastCheck = Vector3.Distance(nextCheckPos, this.lastCollisionCheckPos);
+    if (distanceSinceLastCheck >= this.collisionCheckInterval) {
+      // Perform collision check
+      if (this.canMoveTo(nextCheckPos)) {
+        this.playerCube.position.addInPlace(moveVec);
+        this.lastCollisionCheckPos = nextCheckPos;
+      } else {
+        // Collision detected, stop checking
+        this.lastCollisionCheckPos = null;
       }
+    } else {
+      // Safe to move without full collision check
+      this.playerCube.position.addInPlace(moveVec);
+    }
+
+    // Ensure walk animation is playing during movement
+    if (!this.isWalking) {
+      this.playWalk();
     }
   }
 }
