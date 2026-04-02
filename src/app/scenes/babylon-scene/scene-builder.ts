@@ -1,4 +1,4 @@
-import { ArcRotateCamera, Color3, HemisphericLight, Mesh, MeshBuilder, Scene, StandardMaterial, Vector3, SceneLoader } from '@babylonjs/core';
+import { ArcRotateCamera, Color3, HemisphericLight, Mesh, MeshBuilder, Scene, StandardMaterial, Vector3, SceneLoader, Matrix, InstancedMesh } from '@babylonjs/core';
 import { InteractionService } from '../../core/interaction.service';
 import '@babylonjs/loaders/glTF';
 
@@ -314,5 +314,95 @@ export class SceneBuilder {
   ): Promise<Mesh[]> {
     const pathAssetPath = '/assets/kenney_nature-kit/Models/GLTF format/ground_pathTile.glb';
     return this.generateTerrainPath(scene, pathAssetPath, startPoint, endPoint);
+  }
+
+  /**
+   * Creates a terrain area by loading the model once and cloning it to each position.
+   * This is much faster than loading multiple times but renders properly.
+   * @param scene The Babylon.js scene
+   * @param assetPath Full path to the asset GLB file
+   * @param minCorner Top-left corner [x, z]
+   * @param maxCorner Bottom-right corner [x, z]
+   * @param tileSize Size of each tile
+   * @param scale Scale of the asset
+   * @param rotation Rotation of each instance
+   * @returns Array of created clone meshes
+   */
+  static async createTerrainAreaInstanced(
+    scene: Scene,
+    assetPath: string,
+    minCorner: Vector3,
+    maxCorner: Vector3,
+    tileSize: number = 2,
+    scale: Vector3 = new Vector3(1, 1, 1),
+    rotation: Vector3 = Vector3.Zero()
+  ): Promise<any[]> {
+    const encodedAssetPath = encodeURI(assetPath);
+
+    try {
+      console.log(`Loading terrain model: ${assetPath}`);
+      const result = await SceneLoader.ImportMeshAsync(null, '', encodedAssetPath, scene);
+      if (result.meshes.length === 0) {
+        console.warn(`No meshes loaded from ${assetPath}`);
+        return [];
+      }
+
+      // Get the parent/first mesh
+      const sourceMesh = result.meshes[0] as Mesh;
+      sourceMesh.isVisible = false; // Hide the source
+      sourceMesh.position = new Vector3(0, -10000, 0); // Move far away
+      sourceMesh.checkCollisions = false;
+      
+      // Hide all descendant meshes
+      sourceMesh.getChildren().forEach(child => {
+        if (child instanceof Mesh) {
+          child.isVisible = false;
+          child.checkCollisions = false;
+        }
+      });
+
+      // Calculate grid positions
+      let minX = Math.min(minCorner.x, maxCorner.x);
+      let maxX = Math.max(minCorner.x, maxCorner.x);
+      let minZ = Math.min(minCorner.z, maxCorner.z);
+      let maxZ = Math.max(minCorner.z, maxCorner.z);
+
+      minX = Math.floor(minX / tileSize) * tileSize;
+      minZ = Math.floor(minZ / tileSize) * tileSize;
+      maxX = Math.ceil(maxX / tileSize) * tileSize;
+      maxZ = Math.ceil(maxZ / tileSize) * tileSize;
+
+      const clones: any[] = [];
+
+      for (let x = minX; x <= maxX; x += tileSize) {
+        for (let z = minZ; z <= maxZ; z += tileSize) {
+          // Clone the source mesh
+          const clone = sourceMesh.clone(`terrain-clone-${x}-${z}-${Math.random()}`, null);
+          if (clone) {
+            clone.position = new Vector3(x, 0, z);
+            clone.scaling = scale;
+            clone.rotation = rotation;
+            clone.isVisible = true;
+            clone.checkCollisions = true;
+            
+            // Ensure all child meshes are visible and have collisions
+            clone.getChildren().forEach(child => {
+              if (child instanceof Mesh) {
+                child.isVisible = true;
+                child.checkCollisions = true;
+              }
+            });
+            
+            clones.push(clone);
+          }
+        }
+      }
+
+      console.log(`Created ${clones.length} clones for ${assetPath} from [${minX}, ${minZ}] to [${maxX}, ${maxZ}]`);
+      return clones;
+    } catch (error) {
+      console.warn('Failed to load terrain area with cloning', assetPath, error);
+      return [];
+    }
   }
 }
