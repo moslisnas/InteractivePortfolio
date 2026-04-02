@@ -50,13 +50,13 @@ export class PlayerController {
   private getDirection(key: string): Vector3 | null {
     switch (key) {
       case 'ArrowUp':
-        return new Vector3(0, 0, -1);
+        return new Vector3(0, 0, 1);    // Hacia arriba en pantalla (Z positivo)
       case 'ArrowDown':
-        return new Vector3(0, 0, 1);
+        return new Vector3(0, 0, -1);   // Hacia abajo en pantalla (Z negativo)
       case 'ArrowLeft':
-        return new Vector3(1, 0, 0);
+        return new Vector3(-1, 0, 0);   // Hacia la izquierda (X negativo)
       case 'ArrowRight':
-        return new Vector3(-1, 0, 0);
+        return new Vector3(1, 0, 0);    // Hacia la derecha (X positivo)
       default:
         return null;
     }
@@ -416,13 +416,14 @@ export class PlayerController {
       }
     }
 
+    // Update camera to follow player while maintaining relative position offset
     const playerX = this.playerCube.position.x;
     const playerY = this.playerCube.position.y;
     const playerZ = this.playerCube.position.z;
-    const cameraY = 15;
-    const cameraZOffset = 8;
 
-    this.camera.position = new Vector3(playerX, cameraY, playerZ + cameraZOffset);
+    // Camera offset relative to player: (0, 12, -15)
+    this.camera.position = new Vector3(playerX, playerY + 12, playerZ - 15);
+    // Camera looks at player with slight height offset
     this.camera.target = new Vector3(playerX, playerY + 0.5, playerZ);
   }
 

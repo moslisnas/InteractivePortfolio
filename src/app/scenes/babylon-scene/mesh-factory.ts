@@ -74,50 +74,72 @@ export async function createDecoration(scene: Scene, decoration: DecorationEleme
 }
 
 export async function loadCharacterModel(scene: Scene, point: InteractivePoint): Promise<Mesh | null> {
-  try {
-    const position = point.position || Vector3.Zero();
-    const snappedPosition = new Vector3(
-      snapToGrid(position.x),
-      position.y,
-      snapToGrid(position.z)
-    );
+  const position = point.position || Vector3.Zero();
+  const snappedPosition = new Vector3(
+    snapToGrid(position.x),
+    position.y,
+    snapToGrid(position.z)
+  );
 
+  try {
+    // Path contains spaces, so ensure it is URL-encoded to avoid fetch failures.
     const modelPath = '/assets/kenney_mini-characters/Models/GLB format/character-male-f.glb';
-    
-    const result = await SceneLoader.ImportMeshAsync(null, '', modelPath, scene);
+    const encodedModelPath = encodeURI(modelPath);
+
+    console.log('Loading character model from:', encodedModelPath);
+    console.log('Full URL would be:', window.location.origin + encodedModelPath);
+
+    const result = await SceneLoader.ImportMeshAsync(null, '', encodedModelPath, scene);
     const meshes = result.meshes;
     const animationGroups = result.animationGroups || [];
-    
-    if (meshes.length === 0) return null;
+
+    console.log('Loaded meshes:', meshes.length, 'animation groups:', animationGroups.length);
+
+    if (meshes.length === 0) {
+      console.warn('No meshes loaded from GLB');
+      return null;
+    }
 
     // Create an invisible container mesh to hold all loaded meshes
     // Size it to match the scaled size of children (1.5 base * 2.5 scale = 3.75)
     const container = MeshBuilder.CreateBox(point.id + '-container', { size: 3.75 }, scene);
     container.name = point.id;
     container.position = snappedPosition;
-    container.isVisible = false; // Make container invisible
+    container.isVisible = false; // Make container invisible to show only the character meshes
 
     // Attach animation groups to metadata so controllers can access them
     (container as any).metadata = (container as any).metadata || {};
     (container as any).metadata.animationGroups = animationGroups;
 
     // Scale the loaded meshes and parent them to container
+    let visibleMeshesCount = 0;
     for (const mesh of meshes) {
       if (mesh instanceof Mesh) {
         mesh.parent = container;
         mesh.scaling = new Vector3(2.5, 2.5, 2.5);
         mesh.position = Vector3.Zero();
         mesh.checkCollisions = true;
+        mesh.isVisible = true; // Ensure each mesh is visible
+        visibleMeshesCount++;
       }
     }
+
+    console.log('Made', visibleMeshesCount, 'meshes visible');
 
     // Setup collision for container with proper sizing
     container.checkCollisions = true;
     container.ellipsoid = new Vector3(1.0, 1.25, 1.0);
-    
+
     return container;
   } catch (error) {
     console.error('Error loading character model:', error);
-    return null;
+    // Fallback: create a simple visible placeholder cube so the player is always visible
+    const fallback = MeshBuilder.CreateBox(point.id + '-fallback', { size: 1.5 }, scene);
+    fallback.position = snappedPosition;
+    const mat = new StandardMaterial('fallbackMat', scene);
+    mat.diffuseColor = new Color3(1, 0, 0);
+    fallback.material = mat;
+    fallback.checkCollisions = true;
+    return fallback;
   }
 }
